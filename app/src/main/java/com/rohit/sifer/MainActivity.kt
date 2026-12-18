@@ -21,6 +21,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -29,7 +31,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -310,7 +316,7 @@ fun MainContainer(
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             SiferBadge(
                                                 text = "v${info.currentVersion} → v${info.latestVersion}",
-                                                backgroundColor = SiferColors.Yellow.copy(alpha = 0.25f),
+                                                backgroundColor = SiferColors.Yellow,
                                                 textColor = SiferColors.Black
                                             )
                                             if (info.assetSizeBytes > 0L) {
@@ -325,17 +331,29 @@ fun MainContainer(
                                             }
                                         }
 
+                                        Spacer(modifier = Modifier.height(14.dp))
+
+                                        val formattedNotes = remember(info.releaseNotes) {
+                                            formatReleaseNotes(
+                                                info.releaseNotes.ifBlank { "Stability and performance improvements." }
+                                            )
+                                        }
+
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 240.dp)
+                                                .verticalScroll(rememberScrollState())
+                                        ) {
+                                            Text(
+                                                text = formattedNotes,
+                                                fontSize = 13.sp,
+                                                color = SiferColors.Black,
+                                                lineHeight = 19.sp
+                                            )
+                                        }
+
                                         Spacer(modifier = Modifier.height(16.dp))
-
-                                        Text(
-                                            text = info.releaseNotes.ifBlank { "Kernel stability and UI performance improvements." },
-                                            fontSize = 13.sp,
-                                            color = SiferColors.Black,
-                                            lineHeight = 20.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
-
-                                        Spacer(modifier = Modifier.height(20.dp))
 
                                         SiferButton(
                                             text = "UPDATE NOW",
@@ -438,4 +456,41 @@ fun MainContainer(
                 )
             }
         }
+}
+
+private fun formatReleaseNotes(raw: String): AnnotatedString = buildAnnotatedString {
+    val lines = raw.replace("\r\n", "\n").lines()
+    lines.forEachIndexed { index, rawLine ->
+        val trimmed = rawLine.trim()
+        if (trimmed.isEmpty()) {
+            if (index > 0 && index < lines.lastIndex) append("\n")
+            return@forEachIndexed
+        }
+
+        val isHeading = trimmed.startsWith("#")
+        val cleanLine = when {
+            isHeading -> trimmed.trimStart('#').trim()
+            trimmed.startsWith("- ") || trimmed.startsWith("* ") -> "• " + trimmed.drop(2)
+            else -> trimmed
+        }.replace("`", "")
+
+        if (isHeading) {
+            withStyle(SpanStyle(fontWeight = FontWeight.Black)) {
+                append(cleanLine.replace("**", ""))
+            }
+        } else {
+            // Render **bold** inline segments cleanly
+            val parts = cleanLine.split("**")
+            parts.forEachIndexed { i, part ->
+                if (i % 2 == 1) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.Black)) {
+                        append(part)
+                    }
+                } else {
+                    append(part)
+                }
+            }
+        }
+        if (index < lines.lastIndex) append("\n")
+    }
 }
