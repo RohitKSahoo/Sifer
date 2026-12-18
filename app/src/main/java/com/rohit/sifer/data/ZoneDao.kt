@@ -5,8 +5,14 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface ZoneDao {
-    @Query("SELECT * FROM zones")
+    @Query("SELECT * FROM zones ORDER BY id DESC")
     fun getAllZones(): Flow<List<Zone>>
+
+    @Query("SELECT * FROM zones ORDER BY id DESC")
+    suspend fun getAllZonesOnce(): List<Zone>
+
+    @Query("SELECT * FROM zones WHERE isEnabled = 1 ORDER BY id DESC")
+    suspend fun getEnabledZonesOnce(): List<Zone>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertZone(zone: Zone): Long

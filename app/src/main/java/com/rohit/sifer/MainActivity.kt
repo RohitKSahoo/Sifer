@@ -11,6 +11,7 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -26,6 +27,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -101,10 +103,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun scheduleUpdateWorker() {
-        val workRequest = PeriodicWorkRequestBuilder<UpdateWorker>(1, TimeUnit.DAYS)
+        val workRequest = PeriodicWorkRequestBuilder<UpdateWorker>(24, TimeUnit.HOURS)
             .setConstraints(
                 Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .setRequiresBatteryNotLow(true)
                     .build()
             )
             .build()
@@ -143,10 +146,15 @@ fun MainContainer(
     val hasLocation by viewModel.hasLocationPermission
     val hasBgLocation by viewModel.hasBackgroundLocationPermission
     val hasDnd by viewModel.hasDndPermission
+    val hasPostNotif by viewModel.hasPostNotificationsPermission
     val updateInfoState = viewModel.updateInfo.value
 
-    var isOnboardingComplete by remember {
-        mutableStateOf(hasLocation && hasBgLocation && hasDnd)
+    val allCoreGranted = hasLocation && hasBgLocation && hasDnd && hasPostNotif
+
+    LaunchedEffect(allCoreGranted) {
+        if (allCoreGranted) {
+            viewModel.onPermissionsGrantedSync()
+        }
     }
 
     // Dynamic state sync when screen is loaded/resumed via lifecycle observer
@@ -155,8 +163,7 @@ fun MainContainer(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshPermissionStates()
-                isOnboardingComplete = hasLocation && hasBgLocation && hasDnd
-                
+
                 // Auto-trigger installation if permission was granted after setting redirect
                 viewModel.downloadedApkFile?.let { file ->
                     if (viewModel.canInstallPackages()) {
@@ -171,16 +178,7 @@ fun MainContainer(
         }
     }
 
-    if (!isOnboardingComplete) {
-        OnboardingPermissionsScreen(
-            viewModel = viewModel,
-            onOnboardingComplete = {
-                viewModel.refreshPermissionStates()
-                isOnboardingComplete = true
-            }
-        )
-    } else {
-        // NEO-BRUTAL UPDATE DIALOG
+    // NEO-BRUTAL UPDATE DIALOG
         updateInfoState?.let { info ->
             if (info.hasUpdate) {
                 Dialog(
@@ -311,50 +309,71 @@ fun MainContainer(
                                     } else {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             SiferBadge(
-                                                text = "v${info.latestVersion}",
-                                                backgroundColor = SiferColors.Yellow.copy(alpha = 0.2f),
+                                                text = "v${info.currentVersion} → v${info.latestVersion}",
+                                                backgroundColor = SiferColors.Yellow.copy(alpha = 0.25f),
                                                 textColor = SiferColors.Black
                                             )
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(
-                                                "STABLE RELEASE",
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Black,
-                                                color = SiferColors.Black
-                                            )
+                                            if (info.assetSizeBytes > 0L) {
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                val sizeMb = String.format(java.util.Locale.US, "%.1f MB", info.assetSizeBytes / (1024f * 1024f))
+                                                Text(
+                                                    text = sizeMb,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Black,
+                                                    color = SiferColors.TextSecondary
+                                                )
+                                            }
                                         }
 
                                         Spacer(modifier = Modifier.height(16.dp))
 
                                         Text(
-                                            text = info.releaseNotes ?: "Kernel stability and UI performance improvements.",
+                                            text = info.releaseNotes.ifBlank { "Kernel stability and UI performance improvements." },
                                             fontSize = 13.sp,
                                             color = SiferColors.Black,
                                             lineHeight = 20.sp,
                                             fontWeight = FontWeight.Medium
                                         )
 
-                                        Spacer(modifier = Modifier.height(24.dp))
+                                        Spacer(modifier = Modifier.height(20.dp))
+
+                                        SiferButton(
+                                            text = "UPDATE NOW",
+                                            backgroundColor = SiferColors.Green,
+                                            textColor = SiferColors.Black,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = { viewModel.downloadUpdate() }
+                                        )
+
+                                        Spacer(modifier = Modifier.height(8.dp))
+
+                                        SiferButton(
+                                            text = "DOWNLOAD MANUALLY",
+                                            backgroundColor = SiferColors.White,
+                                            textColor = SiferColors.Black,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = { viewModel.openReleaseInBrowser() }
+                                        )
+
+                                        Spacer(modifier = Modifier.height(8.dp))
 
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                                         ) {
                                             SiferButton(
+                                                text = "SKIP VERSION",
+                                                backgroundColor = SiferColors.Grey,
+                                                textColor = SiferColors.Black,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = { viewModel.skipCurrentUpdate() }
+                                            )
+                                            SiferButton(
                                                 text = "LATER",
                                                 backgroundColor = SiferColors.White,
                                                 textColor = SiferColors.Black,
                                                 modifier = Modifier.weight(1f),
                                                 onClick = { viewModel.updateInfo.value = null }
-                                            )
-                                            SiferButton(
-                                                text = "UPDATE",
-                                                backgroundColor = SiferColors.Green,
-                                                textColor = SiferColors.Black,
-                                                modifier = Modifier.weight(1.2f),
-                                                onClick = {
-                                                    viewModel.downloadUpdate()
-                                                }
                                             )
                                         }
                                     }
@@ -368,46 +387,55 @@ fun MainContainer(
 
         Scaffold(
             topBar = { SiferTopBar() },
-            bottomBar = {
+            containerColor = SiferColors.White
+        ) { padding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = padding.calculateTopPadding())
+            ) {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clipToBounds(),
+                    beyondViewportPageCount = 0,
+                    key = { index -> index },
+                    userScrollEnabled = false
+                ) { page ->
+                    Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
+                        when (page) {
+                            0 -> HomeScreen(viewModel)
+                            1 -> AddHavenScreen(
+                                viewModel = viewModel,
+                                isActive = selectedNavItem == 1
+                            ) {
+                                coroutineScope.launch { pagerState.animateScrollToPage(0) }
+                            }
+                            2 -> {
+                                var activeSubScreen by remember { mutableStateOf<String?>(null) }
+                                BackHandler(enabled = activeSubScreen != null) {
+                                    activeSubScreen = null
+                                }
+                                if (activeSubScreen == "excluded_apps") {
+                                    ExcludedAppsScreen(viewModel) { activeSubScreen = null }
+                                } else {
+                                    SettingsScreen(viewModel) { activeSubScreen = "excluded_apps" }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 SiferBottomNav(
                     selectedItem = selectedNavItem,
                     onItemSelected = { index ->
                         coroutineScope.launch {
                             pagerState.animateScrollToPage(index)
                         }
-                    }
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter)
                 )
             }
-        ) { padding ->
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                beyondViewportPageCount = 2,
-                key = { index -> index },
-                userScrollEnabled = false
-            ) { page ->
-                Box {
-                    when (page) {
-                        0 -> HomeScreen(viewModel)
-                        1 -> AddHavenScreen(
-                            viewModel = viewModel,
-                            isActive = selectedNavItem == 1
-                        ) {
-                            coroutineScope.launch { pagerState.animateScrollToPage(0) }
-                        }
-                        2 -> {
-                            var activeSubScreen by remember { mutableStateOf<String?>(null) }
-                            if (activeSubScreen == "excluded_apps") {
-                                ExcludedAppsScreen(viewModel) { activeSubScreen = null }
-                            } else {
-                                SettingsScreen(viewModel) { activeSubScreen = "excluded_apps" }
-                            }
-                        }
-                    }
-                }
-            }
         }
-    }
 }

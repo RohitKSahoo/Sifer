@@ -15,8 +15,8 @@ android {
         applicationId = "com.rohit.sifer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "4.2.1"
+        versionCode = 14
+        versionName = "4.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -57,6 +57,10 @@ android {
         compose = true
         buildConfig = true
     }
+}
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 dependencies {

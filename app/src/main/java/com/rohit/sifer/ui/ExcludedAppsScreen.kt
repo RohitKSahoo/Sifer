@@ -1,8 +1,6 @@
 package com.rohit.sifer.ui
 
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.graphics.drawable.Drawable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -34,7 +33,7 @@ import kotlinx.coroutines.withContext
 data class AppInfoItem(
     val label: String,
     val packageName: String,
-    val icon: Drawable?
+    val icon: ImageBitmap?
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -52,13 +51,14 @@ fun ExcludedAppsScreen(viewModel: SiferViewModel, onBack: () -> Unit) {
         withContext(Dispatchers.IO) {
             val installed = pm.getInstalledApplications(PackageManager.GET_META_DATA)
             val filtered = installed.filter { app ->
-                // Filter out system apps that don't have launch intents, to keep list readable
-                pm.getLaunchIntentForPackage(app.packageName) != null
+                // Filter out system apps without launch intents and Sifer itself
+                app.packageName != context.packageName &&
+                    pm.getLaunchIntentForPackage(app.packageName) != null
             }.map { app ->
                 AppInfoItem(
                     label = app.loadLabel(pm).toString(),
                     packageName = app.packageName,
-                    icon = app.loadIcon(pm)
+                    icon = runCatching { app.loadIcon(pm).toBitmap(width = 64, height = 64).asImageBitmap() }.getOrNull()
                 )
             }.sortedBy { it.label.uppercase() }
 
@@ -132,7 +132,26 @@ fun ExcludedAppsScreen(viewModel: SiferViewModel, onBack: () -> Unit) {
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
+
+                if (!viewModel.hasNotificationAccess.value) {
+                    NeoBrutalCard(
+                        backgroundColor = SiferColors.Yellow,
+                        padding = 12.dp,
+                        shadowOffset = 2.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                            .clickable { viewModel.openNotificationAccessSettings() }
+                    ) {
+                        Text(
+                            text = "Notification Access is OFF. Tap here to enable it so excluded apps can bypass DND.",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SiferColors.Black
+                        )
+                    }
+                }
 
                 if (isLoading) {
                     Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -160,9 +179,9 @@ fun ExcludedAppsScreen(viewModel: SiferViewModel, onBack: () -> Unit) {
                                             .background(SiferColors.White),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        app.icon?.let { icon ->
+                                        app.icon?.let { iconBitmap ->
                                             Image(
-                                                bitmap = icon.toBitmap().asImageBitmap(),
+                                                bitmap = iconBitmap,
                                                 contentDescription = null,
                                                 modifier = Modifier.size(28.dp)
                                             )

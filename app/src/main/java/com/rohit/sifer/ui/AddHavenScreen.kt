@@ -1,10 +1,11 @@
 package com.rohit.sifer.ui
 
+import android.Manifest
 import android.annotation.SuppressLint
-import android.location.Geocoder
-import android.os.Build
-import android.view.View
 import android.view.ViewGroup
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +25,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -44,6 +46,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.osmdroid.config.Configuration
+import org.osmdroid.events.MapListener
+import org.osmdroid.events.ScrollEvent
+import org.osmdroid.events.ZoomEvent
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
@@ -80,7 +85,6 @@ fun AddHavenScreen(viewModel: SiferViewModel, isActive: Boolean, onZoneAdded: ()
 
     val mapView = remember { 
         MapView(context).apply {
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
             setTileSource(TileSourceFactory.MAPNIK)
             setMultiTouchControls(true)
             zoomController.setVisibility(org.osmdroid.views.CustomZoomButtonsController.Visibility.NEVER)
@@ -91,12 +95,45 @@ fun AddHavenScreen(viewModel: SiferViewModel, isActive: Boolean, onZoneAdded: ()
         }
     }
     
-    // Sync zones with map overlays
-    LaunchedEffect(zones) {
+    var zoneName by remember { mutableStateOf("") }
+    var radius by remember { mutableStateOf(100f) }
+    var searchQuery by remember { mutableStateOf("") }
+    var suggestions by remember { mutableStateOf(emptyList<PhotonSuggestion>()) }
+    var isSearching by remember { mutableStateOf(false) }
+    var showPermissionDialog by remember { mutableStateOf(false) }
+
+    val hasLocation by viewModel.hasLocationPermission
+    val hasBgLocation by viewModel.hasBackgroundLocationPermission
+    val hasDnd by viewModel.hasDndPermission
+    val hasPostNotif by viewModel.hasPostNotificationsPermission
+    val corePermissionsReady = hasLocation && hasBgLocation && hasDnd && hasPostNotif
+
+    val gpsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        viewModel.refreshPermissionStates()
+    }
+
+    val previewCircle = remember {
+        Polygon(mapView).apply {
+            fillPaint.color = android.graphics.Color.argb(35, 0, 102, 204)
+            outlinePaint.color = android.graphics.Color.rgb(0, 102, 204)
+            outlinePaint.strokeWidth = 3f
+        }
+    }
+
+    val updatePreviewCircle: () -> Unit = {
+        val center = mapView.mapCenter as GeoPoint
+        previewCircle.points = Polygon.pointsAsCircle(center, radius.toDouble())
+        mapView.invalidate()
+    }
+
+    // Sync zones and preview circle with map overlays
+    LaunchedEffect(zones, radius) {
         mapView.overlays.clear()
         zones.forEach { zone ->
             val center = GeoPoint(zone.latitude, zone.longitude)
-            
+
             val marker = Marker(mapView).apply {
                 position = center
                 setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
@@ -105,25 +142,37 @@ fun AddHavenScreen(viewModel: SiferViewModel, isActive: Boolean, onZoneAdded: ()
                 icon = context.getDrawable(android.R.drawable.ic_menu_mylocation)
                 icon?.setTint(android.graphics.Color.BLACK)
             }
-            
+
             val circle = Polygon(mapView).apply {
                 points = Polygon.pointsAsCircle(center, zone.radius.toDouble())
                 fillPaint.color = android.graphics.Color.argb(50, 0, 255, 127)
                 outlinePaint.color = android.graphics.Color.BLACK
                 outlinePaint.strokeWidth = 2f
             }
-            
+
             mapView.overlays.add(circle)
             mapView.overlays.add(marker)
         }
+        val center = mapView.mapCenter as GeoPoint
+        previewCircle.points = Polygon.pointsAsCircle(center, radius.toDouble())
+        mapView.overlays.add(previewCircle)
         mapView.invalidate()
     }
-    
-    var zoneName by remember { mutableStateOf("") }
-    var radius by remember { mutableStateOf(100f) }
-    var searchQuery by remember { mutableStateOf("") }
-    var suggestions by remember { mutableStateOf(emptyList<PhotonSuggestion>()) }
-    var isSearching by remember { mutableStateOf(false) }
+
+    DisposableEffect(mapView) {
+        val listener = object : MapListener {
+            override fun onScroll(event: ScrollEvent?): Boolean {
+                updatePreviewCircle()
+                return false
+            }
+            override fun onZoom(event: ZoomEvent?): Boolean {
+                updatePreviewCircle()
+                return false
+            }
+        }
+        mapView.addMapListener(listener)
+        onDispose { mapView.removeMapListener(listener) }
+    }
 
     // Logic to snap to location
     val snapToLocation: () -> Unit = {
@@ -147,10 +196,24 @@ fun AddHavenScreen(viewModel: SiferViewModel, isActive: Boolean, onZoneAdded: ()
     }
 
     // Trigger snap whenever the page becomes active
-    LaunchedEffect(isActive) {
-        if (isActive) {
+    LaunchedEffect(isActive, hasLocation) {
+        if (isActive && hasLocation) {
             snapToLocation()
         }
+    }
+
+    if (showPermissionDialog) {
+        PermissionSetupDialog(
+            viewModel = viewModel,
+            onDismiss = {
+                showPermissionDialog = false
+                onZoneAdded()
+            },
+            onAllGranted = {
+                showPermissionDialog = false
+                onZoneAdded()
+            }
+        )
     }
 
     // Photon API Search Implementation with Location Biasing
@@ -169,13 +232,16 @@ fun AddHavenScreen(viewModel: SiferViewModel, isActive: Boolean, onZoneAdded: ()
         val center = mapView.mapCenter as GeoPoint
         
         withContext(Dispatchers.IO) {
+            var connection: HttpURLConnection? = null
             try {
                 // lat/lon parameters bias the search to current location/view
-                val urlString = "https://photon.komoot.io/api/?q=${trimmedQuery.replace(" ", "+")}&limit=5&lat=${center.latitude}&lon=${center.longitude}"
+                val encodedQuery = java.net.URLEncoder.encode(trimmedQuery, "UTF-8")
+                val urlString = "https://photon.komoot.io/api/?q=$encodedQuery&limit=5&lat=${center.latitude}&lon=${center.longitude}"
                 val url = URL(urlString)
-                val connection = url.openConnection() as HttpURLConnection
+                connection = url.openConnection() as HttpURLConnection
                 connection.connectTimeout = 5000
-                val response = connection.inputStream.bufferedReader().readText()
+                connection.readTimeout = 5000
+                val response = connection.inputStream.bufferedReader().use { it.readText() }
                 val json = JSONObject(response)
                 val features = json.getJSONArray("features")
                 
@@ -213,8 +279,11 @@ fun AddHavenScreen(viewModel: SiferViewModel, isActive: Boolean, onZoneAdded: ()
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
+                    suggestions = emptyList()
                     isSearching = false
                 }
+            } finally {
+                connection?.disconnect()
             }
         }
     }
@@ -244,10 +313,11 @@ fun AddHavenScreen(viewModel: SiferViewModel, isActive: Boolean, onZoneAdded: ()
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             (mapView.parent as? ViewGroup)?.removeView(mapView)
+            mapView.onDetach()
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
         // FULLSCREEN MAP
         AndroidView(
             factory = { 
@@ -315,6 +385,31 @@ fun AddHavenScreen(viewModel: SiferViewModel, isActive: Boolean, onZoneAdded: ()
             }
 
             // Suggestions List - COMPACT
+            if (!hasLocation) {
+                Spacer(modifier = Modifier.height(6.dp))
+                NeoBrutalCard(
+                    backgroundColor = SiferColors.Yellow.copy(alpha = 0.9f),
+                    padding = 8.dp,
+                    shadowOffset = 2.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            gpsLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
+                            )
+                        }
+                ) {
+                    Text(
+                        text = "GPS OFF — Tap to allow location & center map",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Black,
+                        color = SiferColors.Black
+                    )
+                }
+            }
             AnimatedVisibility(
                 visible = suggestions.isNotEmpty(),
                 enter = expandVertically() + fadeIn(),
@@ -399,7 +494,7 @@ fun AddHavenScreen(viewModel: SiferViewModel, isActive: Boolean, onZoneAdded: ()
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(12.dp)
+                .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 96.dp)
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -451,10 +546,22 @@ fun AddHavenScreen(viewModel: SiferViewModel, isActive: Boolean, onZoneAdded: ()
                 icon = Icons.Default.AddLocation,
                 modifier = Modifier.fillMaxWidth().height(48.dp),
                 onClick = {
-                    if (zoneName.isNotBlank()) {
-                        val center = mapView.mapCenter as GeoPoint
-                        viewModel.addZone(zoneName, center.latitude, center.longitude, radius)
+                    val trimmed = zoneName.trim()
+                    if (trimmed.isEmpty()) {
+                        Toast.makeText(context, "Please enter a Haven name.", Toast.LENGTH_SHORT).show()
+                        return@SiferButton
+                    }
+                    val center = mapView.mapCenter as GeoPoint
+                    viewModel.addZone(trimmed, center.latitude, center.longitude, radius)
+                    zoneName = ""
+                    searchQuery = ""
+                    suggestions = emptyList()
+                    radius = 100f
+                    focusManager.clearFocus()
+                    if (corePermissionsReady) {
                         onZoneAdded()
+                    } else {
+                        showPermissionDialog = true
                     }
                 }
             )

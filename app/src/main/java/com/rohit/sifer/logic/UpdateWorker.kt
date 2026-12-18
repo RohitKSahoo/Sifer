@@ -1,16 +1,20 @@
 package com.rohit.sifer.logic
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.rohit.sifer.MainActivity
+import com.rohit.sifer.R
 
 class UpdateWorker(
     context: Context,
@@ -19,17 +23,21 @@ class UpdateWorker(
 
     override suspend fun doWork(): Result {
         val updateManager = UpdateManager(applicationContext)
-        val updateInfo = updateManager.checkForUpdates()
+        val updateInfo = updateManager.checkForUpdates(force = true)
 
-        if (updateInfo.hasUpdate) {
+        if (updateInfo.hasUpdate &&
+            updateInfo.latestVersion != updateManager.getSkippedVersion() &&
+            updateInfo.latestVersion != updateManager.getNotifiedVersion()
+        ) {
             showUpdateNotification(updateInfo.latestVersion)
+            updateManager.markNotified(updateInfo.latestVersion)
         }
 
         return Result.success()
     }
 
     private fun showUpdateNotification(version: String) {
-        val channelId = "sifer_updates"
+        val channelId = "app_updates"
         val notificationId = 9999
 
         val intent = Intent(applicationContext, MainActivity::class.java).apply {
@@ -44,36 +52,38 @@ class UpdateWorker(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        // Create the notification channel if on Android 8.0+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val name = "Sifer Updates"
-            val descriptionText = "Notifications for Sifer updates and patches"
-            val importance = NotificationManager.IMPORTANCE_HIGH
-            val channel = NotificationChannel(channelId, name, importance).apply {
-                description = descriptionText
+            val channel = NotificationChannel(
+                channelId,
+                "App Updates",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Notifications when a new version of Sifer is available"
             }
-            val notificationManager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val notificationManager =
+                applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             notificationManager.createNotificationChannel(channel)
         }
 
         val notification = NotificationCompat.Builder(applicationContext, channelId)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setSmallIcon(R.drawable.ic_qs_tile)
             .setContentTitle("Sifer Update Available")
-            .setContentText("Version v$version is available for download.")
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentText("Version v$version is ready to install.")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .build()
 
         try {
-            if (androidx.core.content.ContextCompat.checkSelfPermission(
+            val hasPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(
                     applicationContext,
-                    android.Manifest.permission.POST_NOTIFICATIONS
-                ) == android.content.pm.PackageManager.PERMISSION_GRANTED || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
-            ) {
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+            if (hasPermission) {
                 NotificationManagerCompat.from(applicationContext).notify(notificationId, notification)
             }
-        } catch (e: SecurityException) {
+        } catch (_: SecurityException) {
             // Ignore permission issues
         }
     }

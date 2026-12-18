@@ -59,7 +59,7 @@ fun SettingsScreen(viewModel: SiferViewModel, onNavigateToExcludedApps: () -> Un
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(bottom = 80.dp)
+            contentPadding = PaddingValues(bottom = 120.dp)
         ) {
             item {
                 PermissionSectionHeader(number = "01", title = "CORE PERMISSIONS")
@@ -152,6 +152,40 @@ fun SettingsScreen(viewModel: SiferViewModel, onNavigateToExcludedApps: () -> Un
                     checked = isAutoStartEnabled,
                     onClick = { viewModel.toggleAutoStart(!isAutoStartEnabled) }
                 )
+            }
+
+            item { Spacer(modifier = Modifier.height(12.dp)) }
+
+            item {
+                val tileInteractionSource = remember { MutableInteractionSource() }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(SiferColors.Grey)
+                        .clickable(
+                            interactionSource = tileInteractionSource,
+                            indication = null
+                        ) { viewModel.promptAddQuickSettingsTile() }
+                        .padding(16.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .border(1.dp, SiferColors.Black)
+                                .background(SiferColors.White),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Tune, contentDescription = null, tint = SiferColors.Black, modifier = Modifier.size(20.dp))
+                        }
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(text = "QUICK SETTINGS TILE", color = SiferColors.Black, fontWeight = FontWeight.Black, fontSize = 14.sp)
+                            Text(text = "Pin Sifer toggle to your notification shade.", color = SiferColors.TextSecondary, fontSize = 11.sp)
+                        }
+                        Icon(Icons.Default.Add, contentDescription = null, tint = SiferColors.Black, modifier = Modifier.size(16.dp))
+                    }
+                }
             }
 
             item { Spacer(modifier = Modifier.height(12.dp)) }

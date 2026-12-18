@@ -242,52 +242,61 @@ fun SiferBottomNav(
     modifier: Modifier = Modifier
 ) {
     val items = listOf(
-        NavItem("Home", Icons.Outlined.Home),
-        NavItem("Add", Icons.Outlined.AddLocationAlt),
-        NavItem("Settings", Icons.Outlined.Settings)
+        NavItem("HOME", Icons.Outlined.Home),
+        NavItem("HAVEN", Icons.Outlined.AddLocationAlt),
+        NavItem("CONFIG", Icons.Outlined.Settings)
     )
 
-    Row(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(SiferColors.White)
             .navigationBarsPadding()
-            .drawBehind {
-                drawLine(
-                    color = Color.Black,
-                    start = Offset(0f, 0f),
-                    end = Offset(size.width, 0f),
-                    strokeWidth = 2.dp.toPx()
-                )
-            }
-            .padding(bottom = 8.dp),
-        horizontalArrangement = Arrangement.SpaceAround,
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 24.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
     ) {
-        items.forEachIndexed { index, item ->
-            val isSelected = index == selectedItem
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable { onItemSelected(index) }
-                    .padding(vertical = 16.dp),
-                contentAlignment = Alignment.Center
+        NeoBrutalCard(
+            backgroundColor = SiferColors.White,
+            borderColor = SiferColors.Black,
+            borderWidth = 2.dp,
+            shadowOffset = 5.dp,
+            padding = 6.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = item.icon,
-                        contentDescription = null,
-                        tint = if (isSelected) SiferColors.Black else SiferColors.TextSecondary,
-                        modifier = Modifier.size(32.dp)
-                    )
-                    if (isSelected) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Box(
-                            modifier = Modifier
-                                .width(24.dp)
-                                .height(3.dp)
-                                .background(SiferColors.Yellow)
-                        )
+                items.forEachIndexed { index, item ->
+                    val isSelected = index == selectedItem
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .background(if (isSelected) SiferColors.Green else Color.Transparent)
+                            .then(
+                                if (isSelected) Modifier.border(2.dp, SiferColors.Black)
+                                else Modifier
+                            )
+                            .clickable { onItemSelected(index) }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = item.icon,
+                                contentDescription = item.label,
+                                tint = if (isSelected) SiferColors.Black else SiferColors.TextSecondary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = item.label,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 0.8.sp,
+                                color = if (isSelected) SiferColors.Black else SiferColors.TextSecondary
+                            )
+                        }
                     }
                 }
             }

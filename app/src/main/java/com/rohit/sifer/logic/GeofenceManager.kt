@@ -1,106 +1,126 @@
 package com.rohit.sifer.logic
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.google.android.gms.location.Geofence
 import com.google.android.gms.location.GeofencingRequest
 import com.google.android.gms.location.LocationServices
+import com.google.android.gms.tasks.Task
 import com.rohit.sifer.data.Zone
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 
-class GeofenceManager(private val context: Context) {
+class GeofenceManager(context: Context) {
 
-    private val geofencingClient = LocationServices.getGeofencingClient(context)
+    private val appContext = context.applicationContext
+    private val geofencingClient = LocationServices.getGeofencingClient(appContext)
+
+    companion object {
+        private const val TAG = "GeofenceManager"
+        private const val MAX_GEOFENCES = 100
+        private const val RESPONSIVENESS_MS = 15_000
+    }
 
     private val geofencePendingIntent: PendingIntent by lazy {
-        val intent = Intent(context, GeofenceBroadcastReceiver::class.java)
+        val intent = Intent(appContext, GeofenceBroadcastReceiver::class.java)
         PendingIntent.getBroadcast(
-            context,
+            appContext,
             0,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
         )
     }
 
-    @SuppressLint("MissingPermission")
-    fun addGeofence(zone: Zone, onSuccess: () -> Unit = {}, onFailure: (Exception) -> Unit = {}) {
-        if (!zone.isEnabled) return
+    fun hasRequiredPermissions(): Boolean {
+        val fineGranted = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val bgGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.ACCESS_BACKGROUND_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        return fineGranted && bgGranted
+    }
 
-        val geofence = Geofence.Builder()
+    private fun buildGeofence(zone: Zone): Geofence {
+        return Geofence.Builder()
             .setRequestId(zone.id.toString())
             .setCircularRegion(zone.latitude, zone.longitude, zone.radius)
             .setExpirationDuration(Geofence.NEVER_EXPIRE)
+            .setNotificationResponsiveness(RESPONSIVENESS_MS)
             .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT)
             .build()
-
-        val geofencingRequest = GeofencingRequest.Builder()
-            .setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_ENTER)
-            .addGeofence(geofence)
-            .build()
-
-        geofencingClient.addGeofences(geofencingRequest, geofencePendingIntent)
-            .addOnSuccessListener {
-                Log.d("GeofenceManager", "Geofence added: ${zone.name}")
-                onSuccess()
-            }
-            .addOnFailureListener { e ->
-                Log.e("GeofenceManager", "Failed to add geofence: ${e.message}")
-                onFailure(e)
-            }
     }
 
     @SuppressLint("MissingPermission")
-    fun addGeofences(zones: List<Zone>, onSuccess: () -> Unit = {}, onFailure: (Exception) -> Unit = {}) {
-        val geofenceList = zones.filter { it.isEnabled }.map { zone ->
-            Geofence.Builder()
-                .setRequestId(zone.id.toString())
-                .setCircularRegion(zone.latitude, zone.longitude, zone.radius)
-                .setExpirationDuration(Geofence.NEVER_EXPIRE)
-                .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT)
-                .build()
+    suspend fun addGeofence(zone: Zone): Result<Unit> {
+        if (!zone.isEnabled) return Result.success(Unit)
+        if (!hasRequiredPermissions()) {
+            return Result.failure(SecurityException("Missing fine or background location permission"))
         }
 
-        if (geofenceList.isEmpty()) return
+        val geofencingRequest = GeofencingRequest.Builder()
+            .setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_ENTER)
+            .addGeofence(buildGeofence(zone))
+            .build()
 
+        return geofencingClient.addGeofences(geofencingRequest, geofencePendingIntent)
+            .awaitUnit("Geofence added: ${zone.name}", "Failed to add geofence ${zone.name}")
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun addGeofences(zones: List<Zone>): Result<Unit> {
+        val enabledZones = zones.filter { it.isEnabled }
+        if (enabledZones.isEmpty()) return Result.success(Unit)
+        if (!hasRequiredPermissions()) {
+            return Result.failure(SecurityException("Missing fine or background location permission"))
+        }
+
+        if (enabledZones.size > MAX_GEOFENCES) {
+            Log.w(TAG, "Enabled zones (${enabledZones.size}) exceed Play Services limit ($MAX_GEOFENCES); registering first $MAX_GEOFENCES")
+        }
+
+        val geofenceList = enabledZones.take(MAX_GEOFENCES).map(::buildGeofence)
         val geofencingRequest = GeofencingRequest.Builder()
             .setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_ENTER)
             .addGeofences(geofenceList)
             .build()
 
-        geofencingClient.addGeofences(geofencingRequest, geofencePendingIntent)
-            .addOnSuccessListener {
-                Log.d("GeofenceManager", "Multiple geofences added")
-                onSuccess()
-            }
-            .addOnFailureListener { e ->
-                Log.e("GeofenceManager", "Failed to add geofences: ${e.message}")
-                onFailure(e)
-            }
+        return geofencingClient.addGeofences(geofencingRequest, geofencePendingIntent)
+            .awaitUnit("${geofenceList.size} geofences added", "Failed to add geofences")
     }
 
-    fun removeGeofence(zone: Zone, onSuccess: () -> Unit = {}, onFailure: (Exception) -> Unit = {}) {
-        geofencingClient.removeGeofences(listOf(zone.id.toString()))
-            .addOnSuccessListener {
-                Log.d("GeofenceManager", "Geofence removed: ${zone.id}")
-                onSuccess()
-            }
-            .addOnFailureListener { e ->
-                Log.e("GeofenceManager", "Failed to remove geofence: ${e.message}")
-                onFailure(e)
-            }
+    suspend fun removeGeofence(zone: Zone): Result<Unit> {
+        return geofencingClient.removeGeofences(listOf(zone.id.toString()))
+            .awaitUnit("Geofence removed: ${zone.id}", "Failed to remove geofence ${zone.id}")
     }
 
-    fun removeAllGeofences(onSuccess: () -> Unit = {}, onFailure: (Exception) -> Unit = {}) {
-        geofencingClient.removeGeofences(geofencePendingIntent)
-            .addOnSuccessListener {
-                Log.d("GeofenceManager", "All geofences removed from system")
-                onSuccess()
-            }
-            .addOnFailureListener { e ->
-                Log.e("GeofenceManager", "Failed to remove all geofences: ${e.message}")
-                onFailure(e)
-            }
+    suspend fun removeAllGeofences(): Result<Unit> {
+        return geofencingClient.removeGeofences(geofencePendingIntent)
+            .awaitUnit("All geofences removed from system", "Failed to remove all geofences")
     }
+
+    private suspend fun Task<Void>.awaitUnit(successMsg: String, failurePrefix: String): Result<Unit> =
+        suspendCancellableCoroutine { cont ->
+            addOnSuccessListener {
+                Log.d(TAG, successMsg)
+                if (cont.isActive) cont.resume(Result.success(Unit))
+            }
+            addOnFailureListener { e ->
+                Log.e(TAG, "$failurePrefix: ${e.message}", e)
+                if (cont.isActive) cont.resume(Result.failure(e))
+            }
+        }
 }

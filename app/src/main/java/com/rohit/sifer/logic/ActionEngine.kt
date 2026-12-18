@@ -1,5 +1,6 @@
 package com.rohit.sifer.logic
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
@@ -8,15 +9,18 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.location.Location
 import android.media.AudioManager
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.Task
 import com.rohit.sifer.MainActivity
+import com.rohit.sifer.R
 import com.rohit.sifer.data.AppDatabase
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -44,6 +48,7 @@ class ActionEngine(context: Context) {
     private val fusedLocationClient = LocationServices.getFusedLocationProviderClient(appContext)
     
     private val prefs: SharedPreferences = appContext.getSharedPreferences("sifer_prefs", Context.MODE_PRIVATE)
+    private val runtimePrefs: SharedPreferences = appContext.getSharedPreferences("sifer_runtime_prefs", Context.MODE_PRIVATE)
 
     private val CHANNEL_ID = "sifer_protection_channel"
     private val ALERT_CHANNEL_ID = "sifer_priority_alerts_v2" 
@@ -52,30 +57,47 @@ class ActionEngine(context: Context) {
         private val lock = Any()
     }
 
-    fun enterZone(zoneId: String) {
-        if (!isServiceEnabled()) return
-        
+    suspend fun enterZone(zoneId: String) = withContext(Dispatchers.IO) {
+        if (!isServiceEnabled()) return@withContext
+
+        val zoneIdInt = zoneId.toIntOrNull()
+        if (zoneIdInt != null) {
+            val zone = zoneDao.getZoneById(zoneIdInt)
+            if (zone == null || !zone.isEnabled) {
+                Log.d("ActionEngine", "Ignoring enterZone for deleted or disabled zone: $zoneId")
+                return@withContext
+            }
+        }
+
+        var shouldNotifyEntry = false
         synchronized(lock) {
             val activeZones = getActiveZones().toMutableSet()
             if (activeZones.add(zoneId)) {
                 saveActiveZones(activeZones)
-                
+
                 if (activeZones.size == 1) {
                     saveCurrentState()
                 }
+                shouldNotifyEntry = true
+            }
+        }
+
+        if (shouldNotifyEntry) {
+            // Show notification FIRST so user is alerted before DND silences system
+            showEntryNotificationSync(zoneId)
+            synchronized(lock) {
                 applyRules()
-                showEntryNotification(zoneId)
             }
         }
         updateStatusNotification()
     }
 
-    fun exitZone(zoneId: String) {
+    suspend fun exitZone(zoneId: String) = withContext(Dispatchers.IO) {
         synchronized(lock) {
             val activeZones = getActiveZones().toMutableSet()
             if (activeZones.remove(zoneId)) {
                 saveActiveZones(activeZones)
-                
+
                 if (activeZones.isEmpty()) {
                     restoreToDefaultRing()
                     showExitNotification()
@@ -103,59 +125,104 @@ class ActionEngine(context: Context) {
         }
 
         CoroutineScope(Dispatchers.IO).launch {
-            validateActiveZones()
-            try {
-                val location = fusedLocationClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null).awaitResult()
-                    ?: fusedLocationClient.lastLocation.awaitResult()
-                
-                if (location != null) {
-                    checkProximityToZones(location)
-                }
-            } catch (e: Exception) {
-                Log.e("ActionEngine", "Proximity check failed: ${e.message}")
-            }
-
-            withContext(Dispatchers.Main) {
-                val activeZones = getActiveZones()
-                if (activeZones.isNotEmpty()) {
-                    applyRules()
-                } else {
-                    restoreToDefaultRing()
-                }
-                updateStatusNotification()
-            }
+            refreshCurrentStateSync()
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun refreshCurrentStateSync() {
+        if (!isServiceEnabled()) {
+            notificationManager.cancel(1001)
+            return
+        }
+
+        validateActiveZones()
+        try {
+            val location = fusedLocationClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null).awaitResult()
+                ?: fusedLocationClient.lastLocation.awaitResult()
+
+            if (location != null) {
+                checkProximityToZones(location)
+            }
+        } catch (e: Exception) {
+            Log.e("ActionEngine", "Proximity check failed: ${e.message}")
+        }
+
+        withContext(Dispatchers.Main) {
+            val activeZones = getActiveZones()
+            if (activeZones.isNotEmpty()) {
+                applyRules()
+            } else {
+                restoreToDefaultRing()
+            }
+            updateStatusNotification()
+        }
+    }
+
+    suspend fun processLocation(location: Location) {
+        if (!isServiceEnabled()) return
+        validateActiveZones()
+        checkProximityToZones(location)
+        withContext(Dispatchers.Main) {
+            val activeZones = getActiveZones()
+            if (activeZones.isNotEmpty()) {
+                applyRules()
+            } else {
+                restoreToDefaultRing()
+            }
+            updateStatusNotification()
+        }
+    }
+
+    private suspend fun showEntryNotificationSync(zoneId: String) {
+        val zone = zoneId.toIntOrNull()?.let { zoneDao.getZoneById(it) }
+        val havenName = zone?.name ?: "Haven"
+
+        val dndRule = prefs.getBoolean("rule_dnd", true)
+        val vibrateRule = prefs.getBoolean("rule_vibrate", false)
+
+        val modeText = when {
+            dndRule -> "silenced"
+            vibrateRule -> "set to vibrate"
+            else -> "active"
+        }
+
+        sendAlertNotification(
+            title = "Entered $havenName",
+            text = "Your phone is now $modeText.",
+            notificationId = 2001
+        )
     }
 
     private fun showEntryNotification(zoneId: String) {
         CoroutineScope(Dispatchers.IO).launch {
-            val zone = zoneId.toIntOrNull()?.let { zoneDao.getZoneById(it) }
-            val havenName = zone?.name ?: "Haven"
-            
-            val dndRule = prefs.getBoolean("rule_dnd", false)
-            val vibrateRule = prefs.getBoolean("rule_vibrate", false)
-            
-            val modeText = when {
-                dndRule -> "silenced"
-                vibrateRule -> "set to vibrate"
-                else -> "active"
-            }
-
-            sendAlertNotification(
-                title = "Entered $havenName",
-                text = "Your phone is now $modeText."
-            )
+            showEntryNotificationSync(zoneId)
         }
     }
 
     private fun showExitNotification() {
         sendAlertNotification(
             title = "Left Haven",
-            text = "Settings restored. Your phone is back to normal."
+            text = "Settings restored. Your phone is back to normal.",
+            notificationId = 2002
         )
     }
 
-    private fun sendAlertNotification(title: String, text: String) {
+    private fun hasPostNotificationsPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else true
+    }
+
+    private fun sendAlertNotification(title: String, text: String, notificationId: Int = 2001) {
+        if (!hasPostNotificationsPermission()) {
+            Log.w("ActionEngine", "Cannot post notification: POST_NOTIFICATIONS permission missing")
+            return
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 ALERT_CHANNEL_ID,
@@ -181,7 +248,7 @@ class ActionEngine(context: Context) {
         )
 
         val notification = NotificationCompat.Builder(appContext, ALERT_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setSmallIcon(R.drawable.ic_qs_tile)
             .setContentTitle(title)
             .setContentText(text)
             .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -192,12 +259,12 @@ class ActionEngine(context: Context) {
             .setContentIntent(pendingIntent)
             .build()
 
-        notificationManager.notify(9999, notification)
+        notificationManager.notify(notificationId, notification)
     }
 
     private suspend fun checkProximityToZones(currentLocation: Location) {
-        val allZones = zoneDao.getAllZones().first()
-        val enabledZones = allZones.filter { it.isEnabled }
+        val allZones = zoneDao.getEnabledZonesOnce()
+        val enabledZones = allZones
         
         synchronized(lock) {
             val activeZones = getActiveZones().toMutableSet()
@@ -227,7 +294,7 @@ class ActionEngine(context: Context) {
 
             if (changed) {
                 saveActiveZones(activeZones)
-                if (activeZones.isNotEmpty() && !prefs.getBoolean("is_managing_audio", false)) {
+                if (activeZones.isNotEmpty() && !runtimePrefs.getBoolean("is_managing_audio", false)) {
                     saveCurrentState()
                 }
             }
@@ -258,7 +325,7 @@ class ActionEngine(context: Context) {
     }
 
     private fun applyRules() {
-        val dndRule = prefs.getBoolean("rule_dnd", false)
+        val dndRule = prefs.getBoolean("rule_dnd", true)
         val vibrateRule = prefs.getBoolean("rule_vibrate", false)
         val mediaMuteRule = prefs.getBoolean("rule_media_mute", false)
 
@@ -271,7 +338,17 @@ class ActionEngine(context: Context) {
                 when {
                     dndRule -> audioManager.ringerMode = AudioManager.RINGER_MODE_SILENT
                     vibrateRule -> audioManager.ringerMode = AudioManager.RINGER_MODE_VIBRATE
-                    else -> audioManager.ringerMode = AudioManager.RINGER_MODE_NORMAL
+                    runtimePrefs.getBoolean("is_managing_audio", false) -> {
+                        val savedRinger = runtimePrefs.getInt("saved_ringer_mode", AudioManager.RINGER_MODE_NORMAL)
+                        audioManager.ringerMode = savedRinger
+                        if (savedRinger == AudioManager.RINGER_MODE_NORMAL) {
+                            val savedRingVol = runtimePrefs.getInt(
+                                "saved_ring_volume",
+                                audioManager.getStreamMaxVolume(AudioManager.STREAM_RING) / 2
+                            )
+                            audioManager.setStreamVolume(AudioManager.STREAM_RING, savedRingVol, 0)
+                        }
+                    }
                 }
             } catch (e: SecurityException) {
                 Log.e("ActionEngine", "SecurityException setting ringer mode: ${e.message}")
@@ -279,10 +356,31 @@ class ActionEngine(context: Context) {
         }
 
         if (mediaMuteRule) {
+            if (!runtimePrefs.getBoolean("did_mute_media", false)) {
+                runtimePrefs.edit()
+                    .putInt("saved_media_volume", audioManager.getStreamVolume(AudioManager.STREAM_MUSIC))
+                    .putBoolean("did_mute_media", true)
+                    .commit()
+            }
             audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+        } else if (runtimePrefs.getBoolean("did_mute_media", false)) {
+            val savedMediaVolume = runtimePrefs.getInt(
+                "saved_media_volume",
+                audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) / 2
+            )
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, savedMediaVolume, 0)
+            runtimePrefs.edit().putBoolean("did_mute_media", false).commit()
         }
-        
-        if (dndRule) setSystemDndFilter(true) else setSystemDndFilter(false)
+
+        if (dndRule) {
+            setSystemDndFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+        } else if (runtimePrefs.getBoolean("is_managing_audio", false)) {
+            val savedFilter = runtimePrefs.getInt(
+                "saved_interruption_filter",
+                NotificationManager.INTERRUPTION_FILTER_ALL
+            )
+            setSystemDndFilter(savedFilter)
+        }
     }
 
     private fun isServiceEnabled(): Boolean {
@@ -290,37 +388,46 @@ class ActionEngine(context: Context) {
     }
 
     private fun getActiveZones(): Set<String> {
-        return prefs.getStringSet("active_zone_ids", emptySet()) ?: emptySet()
+        return HashSet(runtimePrefs.getStringSet("active_zone_ids", emptySet()) ?: emptySet())
     }
 
     private fun saveActiveZones(zones: Set<String>) {
-        prefs.edit().putStringSet("active_zone_ids", zones).apply()
+        runtimePrefs.edit().putStringSet("active_zone_ids", HashSet(zones)).commit()
     }
 
     private fun saveCurrentState() {
-        if (prefs.getBoolean("is_managing_audio", false)) return
-        
+        if (runtimePrefs.getBoolean("is_managing_audio", false)) return
+
         val currentRinger = audioManager.ringerMode
         val currentRingVolume = audioManager.getStreamVolume(AudioManager.STREAM_RING)
         val currentMediaVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        
-        prefs.edit()
+        val currentFilter = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            notificationManager.currentInterruptionFilter
+        } else {
+            NotificationManager.INTERRUPTION_FILTER_ALL
+        }
+
+        runtimePrefs.edit()
             .putBoolean("is_managing_audio", true)
             .putInt("saved_ringer_mode", currentRinger)
             .putInt("saved_ring_volume", currentRingVolume)
             .putInt("saved_media_volume", currentMediaVolume)
-            .apply()
+            .putInt("saved_interruption_filter", currentFilter)
+            .putBoolean("did_mute_media", false)
+            .commit()
     }
 
     private fun restoreToDefaultRing() {
-        if (!prefs.getBoolean("is_managing_audio", false)) return
+        if (!runtimePrefs.getBoolean("is_managing_audio", false)) return
 
-        val savedRinger = prefs.getInt("saved_ringer_mode", AudioManager.RINGER_MODE_NORMAL)
-        val savedRingVolume = prefs.getInt("saved_ring_volume", audioManager.getStreamMaxVolume(AudioManager.STREAM_RING) / 2)
-        val savedMediaVolume = prefs.getInt("saved_media_volume", audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) / 2)
+        val savedRinger = runtimePrefs.getInt("saved_ringer_mode", AudioManager.RINGER_MODE_NORMAL)
+        val savedRingVolume = runtimePrefs.getInt("saved_ring_volume", audioManager.getStreamMaxVolume(AudioManager.STREAM_RING) / 2)
+        val savedMediaVolume = runtimePrefs.getInt("saved_media_volume", audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) / 2)
+        val savedFilter = runtimePrefs.getInt("saved_interruption_filter", NotificationManager.INTERRUPTION_FILTER_ALL)
+        val didMuteMedia = runtimePrefs.getBoolean("did_mute_media", false)
 
         try {
-            setSystemDndFilter(false)
+            setSystemDndFilter(savedFilter)
             val hasDndAccess = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 notificationManager.isNotificationPolicyAccessGranted
             } else true
@@ -328,18 +435,25 @@ class ActionEngine(context: Context) {
             if (hasDndAccess) {
                 audioManager.ringerMode = savedRinger
             }
-            audioManager.setStreamVolume(AudioManager.STREAM_RING, savedRingVolume, 0)
-            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, savedMediaVolume, 0)
+            // Only restore STREAM_RING volume when restoring NORMAL mode; setting >0 forces Android out of VIBRATE/SILENT
+            if (savedRinger == AudioManager.RINGER_MODE_NORMAL && savedRingVolume > 0) {
+                audioManager.setStreamVolume(AudioManager.STREAM_RING, savedRingVolume, 0)
+            }
+            if (didMuteMedia) {
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, savedMediaVolume, 0)
+            }
         } catch (e: Exception) {
             Log.e("ActionEngine", "Error during restoration: ${e.message}")
         }
-        
-        prefs.edit().putBoolean("is_managing_audio", false).apply()
+
+        runtimePrefs.edit()
+            .putBoolean("is_managing_audio", false)
+            .putBoolean("did_mute_media", false)
+            .commit()
     }
 
-    private fun setSystemDndFilter(enabled: Boolean) {
+    private fun setSystemDndFilter(filter: Int) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && notificationManager.isNotificationPolicyAccessGranted) {
-            val filter = if (enabled) NotificationManager.INTERRUPTION_FILTER_PRIORITY else NotificationManager.INTERRUPTION_FILTER_ALL
             notificationManager.setInterruptionFilter(filter)
         }
     }
@@ -349,6 +463,7 @@ class ActionEngine(context: Context) {
             notificationManager.cancel(1001)
             return
         }
+        if (!hasPostNotificationsPermission()) return
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(CHANNEL_ID, "Sifer Status", NotificationManager.IMPORTANCE_LOW)
@@ -362,7 +477,7 @@ class ActionEngine(context: Context) {
         val pendingIntent = PendingIntent.getActivity(appContext, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
         val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setSmallIcon(R.drawable.ic_qs_tile)
             .setContentTitle("Sifer Protection Active")
             .setContentText(contentText)
             .setPriority(NotificationCompat.PRIORITY_LOW)

@@ -1,5 +1,19 @@
 # CHANGELOG — Sifer
 
+## 2026-12-18
+
+### v4.3.0
+#### Added
+- **Foreground Location Monitor (`SiferMonitorService`)**: Real `foregroundServiceType="location"` service alongside `GeofencingClient` for reliable background entry/exit detection.
+- **Quick Settings Tile (`SiferTileService`)**: Toggle Sifer protection directly from the Android notification shade (with monochrome `SIfer.svg` icon, bidirectional sync, and Android 13+ pin prompt in Settings).
+- **GitHub In-App Updater Upgrade**: ETag caching (`304 Not Modified`), 6h cooldown, strict SemVer comparison, ABI-aware APK selection, SHA-256 verification, "Skip Version" & "Download Manually" actions, and single-notification deduplication.
+- **Live Map Radius Preview**: Real-time geofence radius preview circle on `AddHavenScreen`.
+- **Deferred (Just-in-Time) Permissions**: Immediate access to explore the app on launch, with a compact neobrutalist `PermissionSetupDialog` and contextual prompts when creating Havens or enabling protection.
+#### Fixed
+- **Geofencing & Lifecycle**: Added `goAsync()` in `GeofenceBroadcastReceiver`, `MY_PACKAGE_REPLACED` / quickboot restoration in `BootReceiver`, and `exported="false"` security hardening.
+- **Audio & DND Engine**: Fixed Vibrate mode restoration, Media Mute toggle-off restoration, pre-existing Silent/DND preservation, and `SiferNotificationListener` ongoing/summary filtering + cooldown.
+- **UI & Navigation**: Fixed `MapView` bleeding onto `HomeScreen`, redesigned bottom navigation as a transparent neobrutalist floating dock, fixed `SETUP REQUIRED` yellow card contrast, and added `BackHandler` for `ExcludedAppsScreen`.
+
 ## 2026-04-11
 
 ### Iteration 16

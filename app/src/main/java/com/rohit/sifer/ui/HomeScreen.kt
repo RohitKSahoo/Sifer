@@ -24,6 +24,42 @@ fun HomeScreen(viewModel: SiferViewModel) {
     val isMediaMuteEnabled by viewModel.isMediaMuteEnabled
     
     val zones by viewModel.allZones.collectAsState(initial = emptyList())
+    var zonePendingDelete by remember { mutableStateOf<Zone?>(null) }
+    var showPermissionDialog by remember { mutableStateOf(false) }
+
+    val hasLocation by viewModel.hasLocationPermission
+    val hasBgLocation by viewModel.hasBackgroundLocationPermission
+    val hasDnd by viewModel.hasDndPermission
+    val hasPostNotif by viewModel.hasPostNotificationsPermission
+    val corePermissionsReady = hasLocation && hasBgLocation && hasDnd && hasPostNotif
+
+    if (showPermissionDialog) {
+        PermissionSetupDialog(
+            viewModel = viewModel,
+            onDismiss = { showPermissionDialog = false }
+        )
+    }
+
+    zonePendingDelete?.let { zone ->
+        AlertDialog(
+            onDismissRequest = { zonePendingDelete = null },
+            title = { Text("Delete Haven?", fontWeight = FontWeight.Black) },
+            text = { Text("Remove \"${zone.name}\" and stop monitoring its boundary?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.deleteZone(zone)
+                    zonePendingDelete = null
+                }) {
+                    Text("DELETE", color = SiferColors.Red, fontWeight = FontWeight.Black)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { zonePendingDelete = null }) {
+                    Text("CANCEL", color = SiferColors.Black)
+                }
+            }
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -36,7 +72,7 @@ fun HomeScreen(viewModel: SiferViewModel) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(bottom = 32.dp)
+            contentPadding = PaddingValues(bottom = 110.dp)
         ) {
             item { Spacer(modifier = Modifier.height(16.dp)) }
 
@@ -92,9 +128,52 @@ fun HomeScreen(viewModel: SiferViewModel) {
                         text = if (isServiceEnabled) "PAUSE PROTECTION" else "RESUME PROTECTION",
                         backgroundColor = SiferColors.Black,
                         textColor = SiferColors.White,
-                        onClick = { viewModel.toggleService(!isServiceEnabled) },
+                        onClick = {
+                            if (!isServiceEnabled && !corePermissionsReady) {
+                                showPermissionDialog = true
+                            } else {
+                                viewModel.toggleService(!isServiceEnabled)
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth()
                     )
+                }
+            }
+
+            if (!corePermissionsReady) {
+                item(key = "setup_banner") {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    NeoBrutalCard(
+                        backgroundColor = SiferColors.Yellow,
+                        shadowOffset = 4.dp,
+                        padding = 12.dp,
+                        modifier = Modifier.clickable { showPermissionDialog = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "SETUP REQUIRED",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = SiferColors.Black
+                                )
+                                Text(
+                                    text = "Tap to grant location & DND permissions when ready.",
+                                    fontSize = 10.sp,
+                                    color = SiferColors.TextSecondary
+                                )
+                            }
+                            SiferBadge(
+                                text = "GRANT",
+                                backgroundColor = SiferColors.Black,
+                                textColor = SiferColors.White
+                            )
+                        }
+                    }
                 }
             }
 
@@ -158,7 +237,7 @@ fun HomeScreen(viewModel: SiferViewModel) {
                         zone = zone,
                         isGlobalActive = isServiceEnabled,
                         onToggle = { viewModel.toggleZone(zone) },
-                        onDelete = { viewModel.deleteZone(zone) }
+                        onDelete = { zonePendingDelete = zone }
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                 }
